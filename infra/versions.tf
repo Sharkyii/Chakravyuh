@@ -6,15 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.75"
     }
-    random = {
-      source  = "hashicorp/random"
-      version = "~> 3.9"
-    }
   }
 
   # State is kept locally in infra/terraform.tfstate (gitignored). It holds
-  # the database password and the Upstash token in plain text, so keep it
-  # private and backed up.
+  # the Upstash token in plain text, so keep it private and backed up. (The
+  # database password is kept by RDS in Secrets Manager, not in state.)
 }
 
 provider "aws" {

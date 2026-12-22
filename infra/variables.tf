@@ -56,15 +56,16 @@ variable "retrain_max_attempts" {
   default     = 3
 }
 
-variable "db_instance_class" {
-  description = "RDS PostgreSQL instance class."
-  type        = string
-  default     = "db.t4g.micro"
+variable "db_max_acu" {
+  description = "Aurora Serverless v2 maximum capacity (ACUs)."
+  type        = number
+  default     = 1
 }
 
-variable "db_allocated_storage_gb" {
-  type    = number
-  default = 20
+variable "db_auto_pause_seconds" {
+  description = "Idle seconds before Aurora pauses to 0 ACU (300 is the minimum)."
+  type        = number
+  default     = 300
 }
 
 variable "rate_limit_max_requests" {

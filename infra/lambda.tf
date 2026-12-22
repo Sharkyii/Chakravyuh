@@ -3,7 +3,9 @@
 locals {
   # Lambda's filesystem is read-only apart from /tmp.
   common_env = {
-    DATABASE_URL           = local.database_url
+    DB_CLUSTER_ARN         = aws_rds_cluster.main.arn
+    DB_SECRET_ARN          = local.db_secret_arn
+    DB_NAME                = aws_rds_cluster.main.database_name
     MODEL_BUCKET           = aws_s3_bucket.models.bucket
     CHAKRAVYUH_MODELS_DIR  = "/tmp/models"
     CHAKRAVYUH_REPORTS_DIR = "/tmp/reports"
@@ -30,12 +32,9 @@ resource "aws_iam_role" "api" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
-resource "aws_iam_role_policy_attachment" "api_vpc" {
-  role       = aws_iam_role.api.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
-}
-
 data "aws_iam_policy_document" "api" {
+  source_policy_documents = [data.aws_iam_policy_document.data_api.json]
+
   statement {
     sid       = "ReadModels"
     actions   = ["s3:GetObject"]
@@ -71,10 +70,6 @@ resource "aws_lambda_function" "api" {
     size = 1024
   }
 
-  vpc_config {
-    subnet_ids         = aws_subnet.private[*].id
-    security_group_ids = [aws_security_group.lambda.id]
-  }
 
   environment {
     variables = merge(local.common_env, {
@@ -94,7 +89,7 @@ resource "aws_lambda_function" "api" {
     log_group  = aws_cloudwatch_log_group.api.name
   }
 
-  depends_on = [aws_iam_role_policy_attachment.api_vpc, aws_iam_role_policy.api]
+  depends_on = [aws_iam_role_policy.api]
 }
 
 resource "aws_lambda_function_url" "api" {
@@ -128,12 +123,9 @@ resource "aws_iam_role" "worker" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
-resource "aws_iam_role_policy_attachment" "worker_vpc" {
-  role       = aws_iam_role.worker.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
-}
-
 data "aws_iam_policy_document" "worker" {
+  source_policy_documents = [data.aws_iam_policy_document.data_api.json]
+
   statement {
     sid       = "ReadWriteModels"
     actions   = ["s3:GetObject", "s3:PutObject"]
@@ -173,10 +165,6 @@ resource "aws_lambda_function" "worker" {
     size = 2048
   }
 
-  vpc_config {
-    subnet_ids         = aws_subnet.private[*].id
-    security_group_ids = [aws_security_group.lambda.id]
-  }
 
   environment {
     variables = merge(local.common_env, {
@@ -192,7 +180,7 @@ resource "aws_lambda_function" "worker" {
     log_group  = aws_cloudwatch_log_group.worker.name
   }
 
-  depends_on = [aws_iam_role_policy_attachment.worker_vpc, aws_iam_role_policy.worker]
+  depends_on = [aws_iam_role_policy.worker]
 }
 
 resource "aws_lambda_event_source_mapping" "retrain" {

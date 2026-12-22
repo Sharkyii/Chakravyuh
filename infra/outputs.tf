@@ -24,7 +24,7 @@ output "model_bucket" {
   value = aws_s3_bucket.models.bucket
 }
 
-output "db_endpoint" {
-  description = "Private: reachable only from inside the VPC."
-  value       = aws_db_instance.main.address
+output "db_cluster_arn" {
+  description = "Aurora cluster ARN (private; query it with the RDS Data API or the console's query editor)."
+  value       = aws_rds_cluster.main.arn
 }

@@ -10,7 +10,7 @@ Browser ──► CloudFront ──► S3                     (Next.js static ex
              Upstash Redis ◄──────────┘  │  └──► SQS retrain.fifo ──► Worker Lambda
              (rate limiting)             │              │ 3 failures      │
                                          ▼              ▼                 │
-                              RDS PostgreSQL ◄──── DLQ (alarm)            │
+                              Aurora PostgreSQL ◄─ DLQ (alarm)            │
                               transactions, verdicts,                     │
                               retrain jobs, model versions ◄──────────────┤
                                                                           ▼
@@ -21,7 +21,7 @@ CloudWatch: both Lambdas' logs, metrics, alarms (→ SNS email), dashboard
 | Piece | What it does |
 |---|---|
 | **API Lambda** | The FastAPI app from the repo's `Dockerfile`, run through the AWS Lambda Web Adapter. Public HTTPS through a Function URL. |
-| **PostgreSQL (RDS)** | Every scored transaction, analyst verdicts, retrain jobs and model versions. Tables are created on first connect ([`web/db.py`](../web/db.py)). Private subnets only. |
+| **PostgreSQL (Aurora Serverless v2)** | Every scored transaction, analyst verdicts, retrain jobs and model versions. Tables are created on first use ([`web/db.py`](../web/db.py)). Private: no public address, no inbound network access. The Lambdas query it through the RDS Data API (HTTPS, IAM-authorised), so they need no VPC or NAT gateway. RDS keeps the password in Secrets Manager. Scales to 0 after 5 idle minutes; the first request after that waits ~15 s while it resumes. |
 | **Upstash Redis** | Per-IP sliding-window rate limit on `/api/analyze`, shared by every Lambda instance. If Upstash is unreachable the API fails open and the `rate-limiter-errors` alarm fires. |
 | **SQS + worker Lambda** | `POST /api/analyst/trigger-retrain` records a job and queues it. The worker (same image, `web/worker.py`) retrains, uploads the promoted model to S3 and marks it current. FIFO queue, so retrains run one at a time. After 3 failed attempts a job goes to the dead-letter queue. |
 | **Model sync** | Each API instance checks Postgres for the current model version (every 30 s) and downloads it from S3 when it changes ([`web/model_store.py`](../web/model_store.py)). |
@@ -41,25 +41,27 @@ make deploy
 `make deploy` generates the small datasets baked into the image, builds and
 pushes the image to ECR, creates everything, builds the frontend against the
 new API URL and uploads it. Rerun it after any code change: only what changed
-is rebuilt. First run takes ~15 minutes (RDS and CloudFront are slow to create).
+is rebuilt. First run takes ~15 minutes (Aurora and CloudFront are slow to create).
 
 `terraform -chdir=infra output` prints the URLs (`web_url`, `api_url`,
 `dashboard_url`). If you set `alarm_email`, confirm the subscription email
 SNS sends you, or alarms won't reach you.
 
 Terraform state is local (`infra/terraform.tfstate`, gitignored). It contains
-the database password and Upstash token, so keep it private and backed up.
+the Upstash token, so keep it private and backed up.
 
 ### Cost
 
-Roughly **$60/month** idle in ap-south-1, mostly fixed:
+Built to cost close to nothing while idle (ap-south-1):
 
-- NAT gateway: ~$45 (the Lambdas sit in private subnets to reach the database, and need outbound internet for Upstash, Gemini and SQS)
-- RDS db.t4g.micro + 20 GB: ~$15
+- Aurora: $0 compute while paused, pennies for storage; no public IP address
+- Secrets Manager (the database password RDS manages): $0.40/month
+- RDS Data API: $0.35 per million requests
+- ECR image storage (~3 GB): ~$0.30/month
+- Lambda, SQS, S3, CloudFront and CloudWatch (10 alarms, 1 dashboard): within the free tier at demo traffic
 
-Lambda, SQS, S3, CloudFront and CloudWatch cost little at demo traffic. Run
-`make destroy` when you don't need it (set `protect_data = false` first;
-see below).
+So about **$1/month**, and only while it exists. `make destroy` takes it to $0
+(set `protect_data = false` first; see below).
 
 ### Tearing down
 

@@ -1,7 +1,7 @@
 # CloudWatch logs, metrics, alarms and a dashboard.
 #
 # Logs:    each Lambda writes to its own log group (stdout/stderr).
-# Metrics: AWS/Lambda, AWS/SQS and AWS/RDS built-ins, plus custom metrics in
+# Metrics: AWS/Lambda, AWS/SQS and AWS/RDS (Aurora) built-ins, plus custom metrics in
 #          the "Chakravyuh" namespace that web/metrics.py emits through the
 #          Embedded Metric Format (TransactionsScored by RiskLevel,
 #          ScoringLatency, RateLimited, RateLimiterErrors, RetrainJobsQueued,
@@ -103,29 +103,29 @@ locals {
       description = "Postgres CPU above 80% for 15 minutes."
       namespace   = "AWS/RDS"
       metric      = "CPUUtilization"
-      dimensions  = { DBInstanceIdentifier = aws_db_instance.main.identifier }
+      dimensions  = { DBClusterIdentifier = aws_rds_cluster.main.cluster_identifier }
       statistic   = "Average"
       period      = 300
       evaluations = 3
       threshold   = 80
       comparison  = "GreaterThanThreshold"
     }
-    db-storage = {
-      description = "Postgres free storage below 2 GB."
+    db-capacity = {
+      description = "Aurora pinned at its maximum ACUs for 15 minutes."
       namespace   = "AWS/RDS"
-      metric      = "FreeStorageSpace"
-      dimensions  = { DBInstanceIdentifier = aws_db_instance.main.identifier }
-      statistic   = "Minimum"
+      metric      = "ServerlessDatabaseCapacity"
+      dimensions  = { DBClusterIdentifier = aws_rds_cluster.main.cluster_identifier }
+      statistic   = "Average"
       period      = 300
-      evaluations = 1
-      threshold   = 2 * 1024 * 1024 * 1024
-      comparison  = "LessThanThreshold"
+      evaluations = 3
+      threshold   = var.db_max_acu
+      comparison  = "GreaterThanOrEqualToThreshold"
     }
     db-connections = {
       description = "Postgres connections near the instance limit."
       namespace   = "AWS/RDS"
       metric      = "DatabaseConnections"
-      dimensions  = { DBInstanceIdentifier = aws_db_instance.main.identifier }
+      dimensions  = { DBClusterIdentifier = aws_rds_cluster.main.cluster_identifier }
       statistic   = "Maximum"
       period      = 300
       evaluations = 1
@@ -172,7 +172,7 @@ resource "aws_cloudwatch_metric_alarm" "api_latency_p95" {
 locals {
   api_fn    = aws_lambda_function.api.function_name
   worker_fn = aws_lambda_function.worker.function_name
-  db_id     = aws_db_instance.main.identifier
+  db_id     = aws_rds_cluster.main.cluster_identifier
 
   dashboard_widgets = [
     { title = "API requests and errors", metrics = [
@@ -213,8 +213,9 @@ locals {
       ["AWS/Lambda", "Errors", "FunctionName", local.worker_fn, { stat = "Sum" }],
     ] },
     { title = "Postgres", metrics = [
-      ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", local.db_id, { stat = "Average" }],
-      ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", local.db_id, { stat = "Maximum" }],
+      ["AWS/RDS", "CPUUtilization", "DBClusterIdentifier", local.db_id, { stat = "Average" }],
+      ["AWS/RDS", "DatabaseConnections", "DBClusterIdentifier", local.db_id, { stat = "Maximum" }],
+      ["AWS/RDS", "ServerlessDatabaseCapacity", "DBClusterIdentifier", local.db_id, { stat = "Average" }],
     ] },
   ]
 }

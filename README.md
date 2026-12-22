@@ -10,16 +10,6 @@ those blind spots, retrains, and repeats. It runs end to end: from a simulated
 payment world, through an XGBoost detector with explanations, to a web app for
 analysts deployed serverless on AWS.
 
-It started as an entry for the Mastercard Innovation Challenge 2026. Since then
-it has become a full system, with a database, a background retraining queue,
-monitoring, load tests and infrastructure as code.
-
-> The name comes from the Mahabharata: the *chakravyuh* is a battle formation
-> that keeps closing in on anyone who enters it. That is the idea here. Every
-> round, the defence tightens around the attacks that got through.
-
----
-
 ## Why this project exists
 
 Most fraud-detection demos follow the same script: invent some fraud, train a

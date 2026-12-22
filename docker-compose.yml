@@ -1,12 +1,32 @@
 services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: chakravyuh
+      POSTGRES_USER: chakravyuh
+      POSTGRES_PASSWORD: chakravyuh
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chakravyuh"]
+      interval: 2s
+      retries: 15
+
   api:
     build:
       context: .
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://chakravyuh:chakravyuh@db:5432/chakravyuh
     volumes:
       - ./stage5/models:/app/stage5/models:ro
+    depends_on:
+      db:
+        condition: service_healthy
 
   web:
     build:
@@ -18,3 +38,6 @@ services:
       - NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
     depends_on:
       - api
+
+volumes:
+  pgdata:

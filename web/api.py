@@ -23,9 +23,14 @@ from stage5.human_loop.analyst_engine import analyze_transaction as analyst_anal
 from stage5.human_loop.feedback_aggregator import FeedbackStore, check_retraining_eligibility
 from stage5.human_loop.cost_limiter import get_limiter as get_cost_limiter
 from web.scenarios import SCENARIOS
+from web import db, metrics, model_store
 
 # Pre-load environment variables at startup
 load_env_file()
+
+# On Lambda MODELS_DIR is /tmp/models: seed it from the image before any
+# endpoint loads a model.
+model_store.seed_local_dir()
 
 app = FastAPI(title="Chakravyuh API")
 
@@ -91,14 +96,11 @@ def _get_session_txns(session_id: str) -> list[dict]:
 # via get_cost_limiter()), so throttling them risks breaking normal demo use for
 # no extraction-relevant benefit.
 #
-# In-process sliding window, per client IP (Cloudflare's CF-Connecting-IP header,
-# since request.client.host behind the Worker/container proxy is not the real
-# caller). Known limitation of this approach, left honest rather than hidden:
-# it resets on container restart and does not share state across multiple
-# container instances -- sufficient to stop scripted single-source scraping at
-# this deployment's scale (one container, sleepAfter=10m), not a substitute for
-# a shared store (Redis, Cloudflare Rate Limiting Rules) in a multi-instance
-# production deployment.
+# Sliding window per client IP. When UPSTASH_REDIS_REST_URL/TOKEN are set (the
+# AWS deployment) the window lives in Upstash Redis, so every Lambda instance
+# shares one budget per caller. Without them (local dev, tests) it falls back
+# to an in-process window, which resets on restart and isn't shared between
+# processes.
 RATE_LIMIT_WINDOW_S = float(os.environ.get("ANALYZE_RATE_LIMIT_WINDOW_S", 60))
 RATE_LIMIT_MAX_REQUESTS = int(os.environ.get("ANALYZE_RATE_LIMIT_MAX", 30))
 _RATE_LIMIT_MAX_TRACKED_CLIENTS = 5000  # bound memory; evict oldest-seen client on overflow
@@ -109,28 +111,128 @@ def _client_ip(request: Request) -> str:
     # Defensive getattr, matching the existing session_id lookup in analyze():
     # test callers pass a minimal MockRequest with only .json(), no .headers/.client.
     #
-    # Trust boundary, stated explicitly rather than left implicit: this trusts
-    # CF-Connecting-IP as-is, which is only safe because Cloudflare's edge sets
-    # (and overwrites any client-supplied value for) that header on every request
-    # that reaches this container via the deployed backend-worker route -- the
-    # container has no other public ingress in that deployment. It is NOT safe
-    # against a caller who reaches this endpoint without going through
-    # Cloudflare's edge, e.g. local `docker compose` dev (api on localhost:8000
-    # with no proxy in front) or a future deployment that exposes the container
-    # directly: either lets a caller set an arbitrary CF-Connecting-IP per
-    # request and bypass the per-IP budget entirely. A cryptographically
-    # verified header (Cloudflare's signed request headers, or a shared secret
-    # the Worker injects and the container checks) is the correct production
-    # fix; not implemented here.
+    # Trust boundary: on AWS Lambda the Lambda Web Adapter builds the request
+    # from the Function URL event and sets x-amzn-request-context from the
+    # event's requestContext, whose http.sourceIp is the TCP peer AWS saw --
+    # not a client-supplied header. That header is only trusted when running
+    # on Lambda. Elsewhere (local dev, docker compose) there is no proxy in
+    # front, so the socket peer address is used and no header is trusted.
     headers = getattr(request, "headers", {}) or {}
+    if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        try:
+            ctx = json.loads(headers.get("x-amzn-request-context") or "{}")
+            source_ip = (ctx.get("http") or {}).get("sourceIp") or (ctx.get("identity") or {}).get("sourceIp")
+            if source_ip:
+                return source_ip
+        except (TypeError, ValueError):
+            pass
     client = getattr(request, "client", None)
-    return headers.get("cf-connecting-ip") or (client.host if client else "unknown")
+    return client.host if client else "unknown"
+
+
+# Atomic sliding window in Redis: drop entries older than the window, reject
+# if the caller is at the limit (returning the oldest entry's time for
+# Retry-After), otherwise record this request.
+_UPSTASH_SLIDING_WINDOW = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+if redis.call('ZCARD', key) >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  return {0, oldest[2]}
+end
+redis.call('ZADD', key, now, ARGV[4])
+redis.call('PEXPIRE', key, math.ceil(window * 1000))
+return {1, '0'}
+"""
+
+
+def _upstash_config() -> tuple[str, str] | None:
+    url = os.environ.get("UPSTASH_REDIS_REST_URL")
+    token = os.environ.get("UPSTASH_REDIS_REST_TOKEN")
+    return (url.rstrip("/"), token) if url and token else None
+
+
+def _upstash_check(ip: str, now: float) -> tuple[bool, int]:
+    """(allowed, retry_after_s) from the shared Upstash window. Raises on any
+    Upstash/network error; the caller decides what to do then."""
+    import urllib.request
+    import uuid
+
+    url, token = _upstash_config()
+    body = json.dumps([
+        "EVAL", _UPSTASH_SLIDING_WINDOW, "1", f"ratelimit:analyze:{ip}",
+        repr(now), repr(RATE_LIMIT_WINDOW_S), str(RATE_LIMIT_MAX_REQUESTS),
+        f"{now}-{uuid.uuid4().hex}",
+    ]).encode()
+    req = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=2) as resp:
+        payload = json.loads(resp.read())
+    if "error" in payload:
+        raise RuntimeError(payload["error"])
+    allowed, oldest = payload["result"]
+    if int(allowed) == 1:
+        return True, 0
+    return False, max(1, math.ceil(RATE_LIMIT_WINDOW_S - (now - float(oldest))))
+
+
+def _local_session_append(session_id: str, txn: dict, result: dict) -> list[dict]:
+    """In-memory session graph (no DATABASE_URL)."""
+    session_txns = _get_session_txns(session_id)
+    # Always generate a new unique transaction ID for each simulation run in this session.
+    # This ensures consecutive runs of the same scenario accumulate as separate nodes.
+    _SESSION_COUNTERS[session_id] += 1
+    txn_id = f"TXN_{_SESSION_COUNTERS[session_id]:03d}"
+    result["txn_id"] = txn_id
+
+    # Let's save transaction data along with result
+    session_txns.append({
+        "txn_id": txn_id,
+        "transaction": txn,
+        "result": result
+    })
+
+    while len(session_txns) > MAX_TXNS_PER_SESSION:
+        session_txns.pop(0)
+    return session_txns
+
+
+def _bundled_model_version() -> str | None:
+    try:
+        with open(MODELS_DIR / "model_metadata.json", "r", encoding="utf-8") as f:
+            return json.load(f).get("model_version")
+    except Exception:
+        return None
 
 
 def enforce_rate_limit(request: Request, now: float | None = None) -> None:
     """Raises HTTPException(429) if the caller has exceeded the request budget
     for the current sliding window. `now` is injectable for deterministic tests."""
     ip = _client_ip(request)
+
+    if _upstash_config() is not None:
+        try:
+            allowed, retry_after = _upstash_check(ip, time.time() if now is None else now)
+        except Exception as e:
+            # Fail open: an Upstash outage must not take scoring down. The
+            # RateLimiterErrors metric has a CloudWatch alarm on it.
+            print(f"[rate_limit] Upstash check failed, allowing request: {e}")
+            metrics.emit("RateLimiterErrors")
+            return
+        if not allowed:
+            metrics.emit("RateLimited")
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit exceeded: max {RATE_LIMIT_MAX_REQUESTS} requests per {int(RATE_LIMIT_WINDOW_S)}s.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        return
+
     now = time.monotonic() if now is None else now
 
     if ip not in _RATE_LIMIT_BUCKETS:
@@ -144,6 +246,7 @@ def enforce_rate_limit(request: Request, now: float | None = None) -> None:
         bucket.popleft()
 
     if len(bucket) >= RATE_LIMIT_MAX_REQUESTS:
+        metrics.emit("RateLimited")
         retry_after = max(1, math.ceil(RATE_LIMIT_WINDOW_S - (now - bucket[0])))
         raise HTTPException(
             status_code=429,
@@ -302,6 +405,11 @@ def generate_connection_reasoning(
         "recommended_action": action
     }
 
+@app.get("/healthz")
+def healthz():
+    """Readiness check for the Lambda Web Adapter."""
+    return {"status": "ok"}
+
 @app.get("/api/scenarios")
 def get_scenarios():
     return SCENARIOS
@@ -309,9 +417,12 @@ def get_scenarios():
 @app.post("/api/graph/clear")
 def clear_graph(request: Request):
     session_id = getattr(request, "headers", {}).get("x-session-id") or "default-session"
-    session_txns = _get_session_txns(session_id)
-    session_txns.clear()
-    _SESSION_COUNTERS[session_id] = 0
+    if db.enabled():
+        db.clear_session_graph(session_id)
+    else:
+        session_txns = _get_session_txns(session_id)
+        session_txns.clear()
+        _SESSION_COUNTERS[session_id] = 0
     return {"status": "success", "message": "Session transaction history cleared."}
 
 @app.post("/api/graph/explain-connection")
@@ -329,7 +440,12 @@ async def explain_connection(request: Request):
     t_clean = target_id.replace("payer_", "").replace("payee_", "")
     
     session_id = getattr(request, "headers", {}).get("x-session-id") or "default-session"
-    session_txns = _get_session_txns(session_id)
+    if db.enabled():
+        session_txns = await run_in_threadpool(
+            db.session_graph_transactions, session_id, MAX_TXNS_PER_SESSION
+        )
+    else:
+        session_txns = _get_session_txns(session_id)
     
     txn1_item = next((item for item in session_txns if item["txn_id"] == s_clean), None)
     txn2_item = next((item for item in session_txns if item["txn_id"] == t_clean), None)
@@ -381,35 +497,41 @@ async def analyze(request: Request):
             txn["amount_deviation"] = abs(float(txn.get("amount", 0.0)) - float(baseline_amount))
             
     session_id = getattr(request, "headers", {}).get("x-session-id") or "default-session"
-    session_txns = _get_session_txns(session_id)
             
     try:
+        model_version = await run_in_threadpool(model_store.ensure_current)
+        started = time.perf_counter()
         result = await run_in_threadpool(analyze_transaction, txn, api_key)
-        
+        metrics.emit("ScoringLatency", (time.perf_counter() - started) * 1000, "Milliseconds")
+        metrics.emit("TransactionsScored", dimensions={"RiskLevel": result.get("risk_level", "UNKNOWN")})
+
+        if db.enabled():
+            # Postgres is the record of every scored transaction (PayPal ones
+            # included: web/upload_to_huggingface.py reads them from there),
+            # and holds the session graph so it's shared across Lambda instances.
+            txn_id = await run_in_threadpool(
+                db.insert_transaction, session_id, txn, result,
+                model_version or _bundled_model_version(),
+            )
+            result["txn_id"] = txn_id
+            session_txns = await run_in_threadpool(
+                db.session_graph_transactions, session_id, MAX_TXNS_PER_SESSION
+            )
+            # Same object identity as the in-memory path: the newest item's
+            # result is the response dict itself.
+            if session_txns and session_txns[-1]["txn_id"] == txn_id:
+                session_txns[-1]["result"] = result
+        else:
+            session_txns = _local_session_append(session_id, txn, result)
+
         # Log PayPal transactions to local file for later Hugging Face upload
-        if txn.get("channel") == "PAYPAL":
+        if txn.get("channel") == "PAYPAL" and not db.enabled():
             try:
                 import json
                 with open("paypal_live_data.jsonl", "a") as f:
                     f.write(json.dumps(txn) + "\n")
             except Exception as e:
                 print(f"Failed to log PayPal txn: {e}")
-        
-        # Always generate a new unique transaction ID for each simulation run in this session.
-        # This ensures consecutive runs of the same scenario accumulate as separate nodes.
-        _SESSION_COUNTERS[session_id] += 1
-        txn_id = f"TXN_{_SESSION_COUNTERS[session_id]:03d}"
-        result["txn_id"] = txn_id
-        
-        # Let's save transaction data along with result
-        session_txns.append({
-            "txn_id": txn_id,
-            "transaction": txn,
-            "result": result
-        })
-        
-        while len(session_txns) > MAX_TXNS_PER_SESSION:
-            session_txns.pop(0)
         
         nodes = []
         edges = []
@@ -587,6 +709,7 @@ async def submit_feedback(request: Request):
 
 @app.get("/api/metrics")
 def get_metrics():
+    model_store.ensure_current()
     model_path = MODELS_DIR / "fraud_model.pkl"
     preprocessor_path = MODELS_DIR / "preprocessor.pkl"
     
@@ -796,7 +919,16 @@ async def feedback_status():
 @app.post("/api/analyst/trigger-retrain")
 async def trigger_retrain(request: Request):
     """
-    Triggers the feedback retrain orchestrator synchronously.
+    Triggers a retrain on pending analyst feedback.
+
+    With RETRAIN_QUEUE_URL set (the AWS deployment) this records a job in
+    Postgres, puts it on the SQS retrain queue and returns at once with the
+    job id; the retrain worker Lambda (web/worker.py) runs it, and
+    GET /api/analyst/retrain-jobs/{job_id} reports progress. Failed jobs are
+    retried by SQS and land in the dead-letter queue after the last attempt.
+
+    Without a queue (local dev) it runs the orchestrator synchronously, as
+    before.
 
     Retraining is best-effort in this demo environment (e.g. a deployed
     container without the training dataset staged yet) -- an unavailable
@@ -804,6 +936,9 @@ async def trigger_retrain(request: Request):
     feedback itself is already durably saved and eligible for the next
     successful run. Analysts should never see a hard failure here.
     """
+    if os.environ.get("RETRAIN_QUEUE_URL"):
+        return await run_in_threadpool(_enqueue_retrain)
+
     from stage5.training.feedback_retrain_orchestrator import run_retrain
     try:
         success = await run_in_threadpool(run_retrain)
@@ -820,11 +955,50 @@ async def trigger_retrain(request: Request):
         return {"status": "queued", "message": "Retraining queued; will retry on the next eligible run."}
 
 
+def _enqueue_retrain() -> dict:
+    import uuid
+
+    import boto3
+
+    job_id = str(uuid.uuid4())
+    db.create_retrain_job(job_id)
+    boto3.client("sqs").send_message(
+        QueueUrl=os.environ["RETRAIN_QUEUE_URL"],
+        MessageBody=json.dumps({"job_id": job_id}),
+        # FIFO queue with a single message group: retrains run one at a time.
+        MessageGroupId="retrain",
+        MessageDeduplicationId=job_id,
+    )
+    metrics.emit("RetrainJobsQueued")
+    return {
+        "status": "queued",
+        "job_id": job_id,
+        "message": "Retraining queued; the model updates automatically when it finishes.",
+    }
+
+
+@app.get("/api/analyst/retrain-jobs/{job_id}")
+def retrain_job_status(job_id: str):
+    if not db.enabled():
+        raise HTTPException(status_code=404, detail="Retrain jobs are only tracked when a database is configured.")
+    import uuid
+
+    try:
+        uuid.UUID(job_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="job_id must be a UUID")
+    job = db.get_retrain_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown retrain job")
+    return job
+
+
 @app.get("/api/analyst/model-history")
 def model_history():
     """
     Returns the differences between the current and previous models.
     """
+    model_store.ensure_current()
     history = []
     
     def extract_metrics(meta_path, label):

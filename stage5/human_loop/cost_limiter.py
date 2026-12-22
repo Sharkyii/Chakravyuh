@@ -20,7 +20,13 @@ class CostLimiter:
             budget_file: Path to store daily usage log
         """
         if budget_file is None:
-            budget_file = Path(__file__).resolve().parent.parent / "data" / "api_usage.log"
+            # On AWS Lambda the image is read-only; the deployment sets this
+            # to a file under /tmp (per-instance, so the budget is per warm
+            # instance rather than global there).
+            env_path = os.environ.get("CHAKRAVYUH_LLM_USAGE_LOG")
+            budget_file = Path(env_path) if env_path else (
+                Path(__file__).resolve().parent.parent / "data" / "api_usage.log"
+            )
 
         self.budget_file = Path(budget_file)
         self.budget_file.parent.mkdir(parents=True, exist_ok=True)

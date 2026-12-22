@@ -19,6 +19,8 @@ dependencies = [
     "shap==0.51.0",
     "mlflow==3.15.1",
     "anthropic>=0.109.1",
+    "psycopg[binary]==3.3.10",
+    "boto3==1.45.6",
 ]
 
 [tool.uv]

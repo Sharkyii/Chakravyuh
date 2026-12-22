@@ -39,6 +39,7 @@ import {
   Check,
   ArrowRight
 } from "lucide-react";
+import { waitForRetrainJob } from "@/lib/retrainJobs";
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
@@ -710,7 +711,17 @@ export function AnalystPortal() {
         method: "POST"
       });
       const result = res.ok ? await res.json().catch(() => null) : null;
-      if (result?.status === "success") {
+      if (result?.status === "queued" && result.job_id) {
+        // AWS: the retrain runs on the queue worker; wait for it to finish.
+        setRetrainOutcome("queued");
+        const jobStatus = await waitForRetrainJob(API_BASE_URL, result.job_id);
+        if (jobStatus === "succeeded") {
+          setRetrainOutcome("success");
+          await checkRetrainStatus();
+          await fetchModelHistory();
+          await fetchMetrics();
+        }
+      } else if (result?.status === "success") {
         setRetrainOutcome("success");
         await checkRetrainStatus();
         await fetchModelHistory();

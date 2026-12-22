@@ -44,18 +44,27 @@ MAX_PR_AUC_REGRESSION = 0.02
 
 
 def run_retrain():
-    print("=== Analyst Feedback Retraining Orchestrator ===")
-    
-    store = FeedbackStore()
-    if not store.feedback_path.exists():
-        print("No feedback data found.")
-        return False
+    """Retrain on pending analyst feedback. True iff a new model was promoted."""
+    return run_retrain_detailed()["status"] == "succeeded"
 
-    # Load feedback
-    feedback_df = pd.read_parquet(store.feedback_path)
+
+def run_retrain_detailed(job_id: str | None = None, publish=None) -> dict:
+    """Retrain on pending analyst feedback.
+
+    Returns {"status": "succeeded" | "rejected" | "no_feedback", "message",
+    "model_version"}. `publish(version, metadata)` is called after a model
+    passes the quality gate and is written to MODELS_DIR, before the
+    feedback is archived -- the AWS worker uses it to upload the model to S3
+    and make it current. If it raises, the feedback stays pending.
+    """
+    print("=== Analyst Feedback Retraining Orchestrator ===")
+
+    store = FeedbackStore()
+    feedback_df = store.load_pending()
     if len(feedback_df) == 0:
-        print("Feedback database is empty.")
-        return False
+        print("No analyst feedback pending.")
+        return {"status": "no_feedback", "message": "No analyst feedback pending.", "model_version": None}
+    pending_feedback_df = feedback_df
         
     print(f"Loaded {len(feedback_df)} analyst verdicts.")
     
@@ -182,7 +191,14 @@ def run_retrain():
             # can retry once the underlying data problem is fixed, rather
             # than silently discarding the analyst verdicts that triggered
             # this attempt.
-            return False
+            return {
+                "status": "rejected",
+                "message": (
+                    f"New model's test PR-AUC {new_pr_auc:.4f} is {regression:.4f} below the "
+                    f"deployed model's {old_pr_auc:.4f}; kept the current model."
+                ),
+                "model_version": None,
+            }
         print(f"\nQuality gate passed: new PR-AUC {new_pr_auc:.4f} vs previous {old_pr_auc:.4f}.")
     else:
         print("\nQuality gate skipped: no previous model metadata to compare against.")
@@ -208,13 +224,19 @@ def run_retrain():
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2)
 
+    if publish is not None:
+        publish(new_version, metadata)
+
     # Clear processed feedback by archiving it
-    archive_path = store.feedback_dir / f"analyst_feedback_archived_{datetime.now():%Y%m%d_%H%M%S}.parquet"
-    shutil.move(store.feedback_path, archive_path)
+    store.archive(pending_feedback_df, job_id)
     print("Archived processed feedback.")
-    
+
     print("=== Retraining Complete ===")
-    return True
+    return {
+        "status": "succeeded",
+        "message": f"Promoted {new_version} (test PR-AUC {new_pr_auc}).",
+        "model_version": new_version,
+    }
 
 if __name__ == "__main__":
     run_retrain()

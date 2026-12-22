@@ -9,6 +9,19 @@ on:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -103,91 +116,19 @@ jobs:
           path: web/next-app/playwright-report/
           retention-days: 7
 
-  deploy:
-    name: Deploy to Cloudflare
+  terraform:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [playwright]
+    defaults:
+      run:
+        working-directory: infra
     steps:
       - uses: actions/checkout@v4
-      
-      - uses: actions/setup-node@v4
+      - uses: hashicorp/setup-terraform@v3
         with:
-          node-version: "24"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
-        with:
-          version: "0.11.26"
-      - run: uv python install 3.11
-      - run: uv sync
-
-      - name: Generate baseline dataset for playground container
+          terraform_version: "1.17.3"
+      - name: Format
+        run: terraform fmt -check -recursive
+      - name: Validate
         run: |
-          uv run python -c "
-          from pathlib import Path
-          from src.generators.dataset import generate_stage1_dataset
-          from src.dataset.stage2 import build_stage2_dataset
-          from stage5.config.settings import STAGE5_DATA_DIR
-
-          baseline_s1 = STAGE5_DATA_DIR / 'baseline' / 'stage1'
-          baseline_s2 = STAGE5_DATA_DIR / 'baseline' / 'stage2'
-          generate_stage1_dataset(seed=42, output_dir=baseline_s1, n_consumers=2000, n_merchants=100)
-          build_stage2_dataset(input_dir=baseline_s1, output_dir=baseline_s2, clean=True)
-          "
-
-      - name: Generate small combined dataset for retrain container
-        run: |
-          uv run python -c "
-          from collections import defaultdict
-          import stage5.training.generate_training_data as gtd
-
-          # Reuse the baseline just generated above -- main() detects the
-          # matching cache manifest and skips regenerating it. Capped to 2
-          # campaigns/family (32 scenarios total) so this stays a
-          # few-second step in CI; the deployed retrain path only needs a
-          # small real dataset to unblock training, not the full 1280.
-          gtd.STAGE5_N_CONSUMERS = 2000
-          gtd.STAGE5_N_MERCHANTS = 100
-          by_family = defaultdict(list)
-          for sc in gtd.ATTACK_SCENARIOS:
-              by_family[sc['attack_id']].append(sc)
-          gtd.ATTACK_SCENARIOS = [sc for fam in by_family.values() for sc in fam[:2]]
-          gtd.main()
-          "
-
-      - name: Deploy Backend Container (FastAPI)
-        run: |
-          npm ci
-          if [ -n "$GOOGLE_GEMINI_API_KEY" ]; then
-            echo "$GOOGLE_GEMINI_API_KEY" | npx wrangler secret put GOOGLE_GEMINI_API_KEY
-          fi
-          DEPLOY_OUT=$(npx wrangler deploy)
-          echo "$DEPLOY_OUT"
-          API_URL=$(echo "$DEPLOY_OUT" | grep -Eo 'https://[^ ]+\.workers\.dev' | head -n 1)
-          echo "API_URL=$API_URL" >> $GITHUB_ENV
-        working-directory: backend-worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          GOOGLE_GEMINI_API_KEY: ${{ secrets.GOOGLE_GEMINI_API_KEY }}
-
-      - name: Inject API URL into Frontend Config
-        run: |
-          if [ -z "$API_URL" ]; then
-            echo "Failed to extract API URL from backend deployment"
-            exit 1
-          fi
-          sed -i "s|http://localhost:8000|$API_URL|g" wrangler.jsonc
-          echo "Injected API URL: $API_URL"
-        working-directory: web/next-app
-
-      - name: Deploy Frontend (Next.js via OpenNext)
-        run: |
-          npm ci
-          npm run deploy
-        working-directory: web/next-app
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          NEXT_PUBLIC_API_BASE_URL: ${{ env.API_URL }}
+          terraform init -backend=false -input=false
+          terraform validate

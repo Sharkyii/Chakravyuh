@@ -10,8 +10,6 @@ const eslintConfig = [
   {
     ignores: [
     ".next/**",
-    ".open-next/**",
-    ".wrangler/**",
     "playwright-report/**",
     "test-results/**",
     "out/**",

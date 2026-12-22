@@ -18,12 +18,11 @@ import pytest
 from stage5.training import feedback_retrain_orchestrator as orch
 
 
-class _StubFeedbackStore:
-    """No feedback rows in the store -- run_retrain() should bail out early."""
+def _StubFeedbackStore(feedback_path):
+    """The real parquet-backed store, pointed at the test's temp dir."""
+    from stage5.human_loop.feedback_aggregator import FeedbackStore
 
-    def __init__(self, feedback_path):
-        self.feedback_path = feedback_path
-        self.feedback_dir = feedback_path.parent
+    return FeedbackStore(feedback_dir=feedback_path.parent, use_db=False)
 
 
 def _write_feedback(path, rows):

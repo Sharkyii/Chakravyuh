@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+
+upstash_redis_rest_url   = "https://<your-db>.upstash.io"
+upstash_redis_rest_token = "<rest token>"
+
+# Optional
+# google_gemini_api_key = ""
+# alarm_email           = "you@example.com"
+# region                = "ap-south-1"

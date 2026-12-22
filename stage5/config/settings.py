@@ -7,8 +7,12 @@ STAGE5_DIR = BASE_DIR / "stage5"
 DATA_DIR = BASE_DIR / "data"
 STAGE2_OUTPUT_DIR = DATA_DIR / "generated" / "stage2"
 STAGE5_DATA_DIR = DATA_DIR / "generated" / "stage5"
-MODELS_DIR = STAGE5_DIR / "models"
-REPORTS_DIR = STAGE5_DIR / "reports"
+# Models ship inside the image at stage5/models. On AWS Lambda the image is
+# read-only, so the deployment points CHAKRAVYUH_MODELS_DIR at /tmp/models
+# (seeded from BUNDLED_MODELS_DIR and refreshed from S3 by web/model_store.py).
+BUNDLED_MODELS_DIR = STAGE5_DIR / "models"
+MODELS_DIR = Path(os.environ.get("CHAKRAVYUH_MODELS_DIR", BUNDLED_MODELS_DIR))
+REPORTS_DIR = Path(os.environ.get("CHAKRAVYUH_REPORTS_DIR", STAGE5_DIR / "reports"))
 
 os.makedirs(MODELS_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)

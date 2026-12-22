@@ -1,4 +1,4 @@
-.PHONY: install test lint data graph attack
+.PHONY: install test lint data graph attack deploy-data plan deploy destroy loadtest
 
 install:
 	uv sync
@@ -26,3 +26,24 @@ graph:
 
 attack:
 	uv run python -m src.attacks.cli --attack $(ATTACK) --seed $(SEED) --baseline-dir $(STAGE2_OUTPUT_DIR) --output-dir $(ATTACK_OUTPUT_DIR)/$(ATTACK) --intensity $(INTENSITY)
+
+# --- AWS (infra/, Terraform) -------------------------------------------------
+# One-time: cp infra/terraform.tfvars.example infra/terraform.tfvars and fill in.
+
+deploy-data:
+	uv run python -m scripts.build_deploy_data
+
+plan: deploy-data
+	terraform -chdir=infra init -input=false
+	terraform -chdir=infra plan
+
+deploy: deploy-data
+	terraform -chdir=infra init -input=false
+	terraform -chdir=infra apply
+
+destroy:
+	terraform -chdir=infra destroy
+
+PROFILE ?= load
+loadtest:
+	BASE_URL=$${BASE_URL:-$$(terraform -chdir=infra output -raw api_url)} PROFILE=$(PROFILE) k6 run loadtest/api.js

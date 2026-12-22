@@ -2,6 +2,7 @@
 Accumulate analyst feedback and trigger retraining when thresholds are met.
 """
 import json
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -9,19 +10,33 @@ import pandas as pd
 
 
 class FeedbackStore:
-    """Store and manage analyst verdicts."""
+    """Store and manage analyst verdicts.
 
-    def __init__(self, feedback_dir: Path = None):
+    Backed by PostgreSQL (the `verdicts` table, see web/db.py) when
+    DATABASE_URL is set, otherwise by a local parquet file. Either way the
+    store holds the verdicts still waiting for a retrain: a promoted retrain
+    archives them, so counts and summaries describe the pending queue.
+    """
+
+    def __init__(self, feedback_dir: Path = None, use_db: bool | None = None):
         """
         Args:
-            feedback_dir: Where to store feedback.parquet
+            feedback_dir: Where to store feedback.parquet (parquet backend only)
+            use_db: Force the backend; default is Postgres iff DATABASE_URL is set
         """
+        if use_db is None:
+            from web import db
+
+            use_db = db.enabled()
+        self.use_db = use_db
+
         if feedback_dir is None:
             feedback_dir = Path(__file__).resolve().parent.parent / "data"
 
         self.feedback_dir = Path(feedback_dir)
-        self.feedback_dir.mkdir(parents=True, exist_ok=True)
         self.feedback_path = self.feedback_dir / "analyst_feedback.parquet"
+        if not self.use_db:
+            self.feedback_dir.mkdir(parents=True, exist_ok=True)
 
     def add_verdict(self, transaction_id: str, verdict: dict) -> None:
         """
@@ -31,6 +46,12 @@ class FeedbackStore:
             transaction_id: Unique ID for the transaction
             verdict: Dict with analyst_verdict, confidence, reasoning, etc.
         """
+        if self.use_db:
+            from web import db
+
+            db.insert_verdict(transaction_id, verdict)
+            return
+
         # Load existing feedback
         if self.feedback_path.exists():
             df = pd.read_parquet(self.feedback_path)
@@ -49,27 +70,54 @@ class FeedbackStore:
         # Save
         df.to_parquet(self.feedback_path, index=False)
 
+    def load_pending(self) -> pd.DataFrame:
+        """All verdicts waiting for a retrain (empty DataFrame if none)."""
+        if self.use_db:
+            from web import db
+
+            rows = db.pending_verdicts()
+            if not rows:
+                return pd.DataFrame()
+            df = pd.DataFrame(rows).rename(columns={"id": "verdict_id"})
+            df["timestamp"] = df.pop("created_at").map(lambda t: t.isoformat())
+            return df
+
+        if not self.feedback_path.exists():
+            return pd.DataFrame()
+        return pd.read_parquet(self.feedback_path)
+
+    def archive(self, consumed: pd.DataFrame, job_id: str | None = None) -> None:
+        """Mark the verdicts a promoted retrain used as consumed."""
+        if self.use_db:
+            from web import db
+
+            ids = [int(i) for i in consumed.get("verdict_id", pd.Series(dtype=int)).tolist()]
+            db.mark_verdicts_consumed(ids, job_id)
+            return
+
+        if self.feedback_path.exists():
+            archive_path = (
+                self.feedback_dir
+                / f"analyst_feedback_archived_{datetime.now():%Y%m%d_%H%M%S}.parquet"
+            )
+            shutil.move(self.feedback_path, archive_path)
+
     def get_feedback_count(self) -> int:
         """How many analyst verdicts have we collected?"""
-        if not self.feedback_path.exists():
-            return 0
-        df = pd.read_parquet(self.feedback_path)
-        return len(df)
+        return len(self.load_pending())
 
     def get_confirmed_fraud(self) -> pd.DataFrame:
         """Get all transactions analyst marked as FRAUD."""
-        if not self.feedback_path.exists():
+        df = self.load_pending()
+        if df.empty:
             return pd.DataFrame()
-
-        df = pd.read_parquet(self.feedback_path)
         return df[df["analyst_verdict"] == "FRAUD"].copy()
 
     def get_confirmed_legitimate(self) -> pd.DataFrame:
         """Get all transactions analyst marked as LEGITIMATE."""
-        if not self.feedback_path.exists():
+        df = self.load_pending()
+        if df.empty:
             return pd.DataFrame()
-
-        df = pd.read_parquet(self.feedback_path)
         return df[df["analyst_verdict"] == "LEGITIMATE"].copy()
 
     def should_trigger_retrain(self) -> tuple[bool, str]:
@@ -92,7 +140,8 @@ class FeedbackStore:
 
     def get_summary(self) -> dict:
         """Get summary statistics about feedback collected."""
-        if not self.feedback_path.exists():
+        df = self.load_pending()
+        if df.empty:
             return {
                 "total_feedback": 0,
                 "fraud_confirmed": 0,
@@ -101,8 +150,6 @@ class FeedbackStore:
                 "should_retrain": False,
                 "reason": "No feedback collected yet"
             }
-
-        df = pd.read_parquet(self.feedback_path)
 
         fraud = len(df[df["analyst_verdict"] == "FRAUD"])
         legit = len(df[df["analyst_verdict"] == "LEGITIMATE"])

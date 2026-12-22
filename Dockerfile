@@ -6,6 +6,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /uvx /usr/local/bin/
 
+# AWS Lambda Web Adapter: on Lambda it turns invocations into HTTP requests
+# to uvicorn below (API: Function URL requests; worker: SQS events as
+# POST /events). Outside Lambda the extension is never started, so the same
+# image runs unchanged under `docker compose`.
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
@@ -17,7 +23,14 @@ COPY web ./web
 COPY data/generated/stage5/baseline/stage2 ./data/generated/stage5/baseline/stage2
 COPY data/generated/stage5/combined ./data/generated/stage5/combined
 
-ENV PATH="/app/.venv/bin:$PATH"
+# stage5.config.settings creates stage5/reports at import; on Lambda the
+# image is read-only, so it has to exist already.
+RUN mkdir -p stage5/reports
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    AWS_LWA_PORT=8000 \
+    AWS_LWA_READINESS_CHECK_PATH=/healthz
 
 EXPOSE 8000
 

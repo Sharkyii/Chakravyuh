@@ -11,9 +11,14 @@ updates:
       interval: "daily"
 
   - package-ecosystem: "npm"
-    directory: "/backend-worker"
+    directory: "/web/next-app"
     schedule:
       interval: "daily"
+
+  - package-ecosystem: "terraform"
+    directory: "/infra"
+    schedule:
+      interval: "weekly"
 
   - package-ecosystem: "github-actions"
     directory: "/"

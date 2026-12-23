@@ -4,6 +4,8 @@ import React, { useState } from "react";
 import { PayPalScriptProvider, PayPalButtons } from "@paypal/react-paypal-js";
 import Link from "next/link";
 
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+
 export default function PayPalCheckoutPage() {
   const [paymentStatus, setPaymentStatus] = useState<string>("Pending");
   const [analysisResult, setAnalysisResult] = useState<any>(null);
@@ -40,7 +42,7 @@ export default function PayPalCheckoutPage() {
       const txnData = mapPayPalToFraudModel(data, capture);
       
       // Call Chakravyuh Backend to score this PayPal transaction
-      const response = await fetch("http://localhost:8000/api/analyze", {
+      const response = await fetch(`${API_BASE_URL}/api/analyze`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"

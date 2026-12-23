@@ -144,7 +144,7 @@ def test_upstash_allows_and_sends_sliding_window_script(upstash):
 
     command = calls[0]
     assert command[0] == "EVAL"
-    assert command[3] == "ratelimit:analyze:10.1.0.1"
+    assert command[3] == "chakravyuh:ratelimit:analyze:10.1.0.1"
     assert command[6] == str(RATE_LIMIT_MAX_REQUESTS)
     assert not _RATE_LIMIT_BUCKETS  # the in-process window isn't used
 

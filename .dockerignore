@@ -3,7 +3,13 @@
 .venv
 __pycache__
 *.pyc
-web/next-app
+web/next-app/node_modules
+web/next-app/.next
+web/next-app/out
+web/next-app/e2e
+web/next-app/playwright-report
+web/next-app/test-results
+web/next-app/tsconfig.tsbuildinfo
 notebooks
 docs
 data

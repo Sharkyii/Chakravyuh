@@ -3,9 +3,8 @@
 Everything runs on AWS, serverless, and is created by Terraform in [`infra/`](../infra).
 
 ```
-Browser ──► CloudFront ──► S3                     (Next.js static export)
-   │
-   └──────► Lambda Function URL ──► API Lambda    (FastAPI, container image)
+Browser ──► Lambda Function URL ──► API Lambda    (FastAPI + the Next.js
+                                                     static export, one image)
                                       │  │  │
              Upstash Redis ◄──────────┘  │  └──► SQS retrain.fifo ──► Worker Lambda
              (rate limiting)             │              │ 3 failures      │
@@ -26,7 +25,7 @@ CloudWatch: both Lambdas' logs, metrics, alarms (→ SNS email), dashboard
 | **SQS + worker Lambda** | `POST /api/analyst/trigger-retrain` records a job and queues it. The worker (same image, `web/worker.py`) retrains, uploads the promoted model to S3 and marks it current. FIFO queue, so retrains run one at a time. After 3 failed attempts a job goes to the dead-letter queue. |
 | **Model sync** | Each API instance checks Postgres for the current model version (every 30 s) and downloads it from S3 when it changes ([`web/model_store.py`](../web/model_store.py)). |
 | **CloudWatch** | Log groups for both Lambdas, built-in and custom metrics (namespace `Chakravyuh`), alarms, and a dashboard. See [`infra/monitoring.tf`](../infra/monitoring.tf). |
-| **Frontend** | `next build` as a static export, served from a private S3 bucket through CloudFront. |
+| **Frontend** | `next build` as a static export, built into the backend image (Dockerfile `web` stage) and served by the API Lambda at the same Function URL, so the site calls the API with same-origin paths. |
 
 ## Deploy
 
@@ -39,12 +38,12 @@ make deploy
 ```
 
 `make deploy` generates the small datasets baked into the image, builds and
-pushes the image to ECR, creates everything, builds the frontend against the
-new API URL and uploads it. Rerun it after any code change: only what changed
-is rebuilt. First run takes ~15 minutes (Aurora and CloudFront are slow to create).
+pushes the image to ECR, and creates everything. Rerun it after any code change: only what changed
+is rebuilt. First run takes ~15 minutes (Aurora is slow to create).
 
-`terraform -chdir=infra output` prints the URLs (`web_url`, `api_url`,
-`dashboard_url`). If you set `alarm_email`, confirm the subscription email
+`terraform -chdir=infra output` prints the URLs: `web_url` (the site),
+`api_url` (the same Function URL without the trailing slash, for k6) and
+`dashboard_url`. If you set `alarm_email`, confirm the subscription email
 SNS sends you, or alarms won't reach you.
 
 Terraform state is local (`infra/terraform.tfstate`, gitignored). It contains
@@ -58,7 +57,7 @@ Built to cost close to nothing while idle (ap-south-1):
 - Secrets Manager (the database password RDS manages): $0.40/month
 - RDS Data API: $0.35 per million requests
 - ECR image storage (~3 GB): ~$0.30/month
-- Lambda, SQS, S3, CloudFront and CloudWatch (10 alarms, 1 dashboard): within the free tier at demo traffic
+- Lambda, SQS, S3 and CloudWatch (10 alarms, 1 dashboard): within the free tier at demo traffic
 
 So about **$1/month**, and only while it exists. `make destroy` takes it to $0
 (set `protect_data = false` first; see below).

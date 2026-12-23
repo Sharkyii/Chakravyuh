@@ -93,12 +93,103 @@
   display: none;
 }
 
-.story-grid {
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
-  background-size: 52px 52px;
-  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black 30%, transparent 78%);
+/* --- AI look: aurora glow, glass surfaces, gradient text and borders --- */
+
+/* Soft, slowly drifting glow behind every page. */
+.ai-aurora {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ai-aurora::before,
+.ai-aurora::after {
+  content: "";
+  position: absolute;
+  width: 60vw;
+  height: 60vw;
+  border-radius: 9999px;
+  filter: blur(120px);
+  opacity: 0.16;
+  animation: aurora-drift 24s ease-in-out infinite alternate;
+}
+.ai-aurora::before {
+  top: -25vw;
+  left: -10vw;
+  background: radial-gradient(circle, #ff7a2f 0%, transparent 65%);
+}
+.ai-aurora::after {
+  top: 10vw;
+  right: -20vw;
+  background: radial-gradient(circle, #a855f7 0%, transparent 65%);
+  opacity: 0.11;
+  animation-duration: 30s;
+  animation-direction: alternate-reverse;
+}
+@keyframes aurora-drift {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to   { transform: translate3d(6vw, 4vw, 0) scale(1.15); }
+}
+
+/* Faint dot grid that fades out toward the edges. */
+.ai-grid {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, black 20%, transparent 75%);
+}
+
+.glass {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(14px);
+}
+
+.gradient-text {
+  background: linear-gradient(100deg, #ffb27a 0%, #ff7a2f 35%, #f0568c 70%, #b17bff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 1px gradient border on a rounded element (set border-radius on the element). */
+.gradient-border {
+  position: relative;
+}
+.gradient-border::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(135deg, rgba(255, 122, 47, 0.7), rgba(240, 86, 140, 0.35) 45%, rgba(177, 123, 255, 0.5));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Animated "data flowing" stroke for diagram edges. */
+@keyframes dash-flow {
+  to { stroke-dashoffset: -24; }
+}
+.flow-edge {
+  stroke-dasharray: 6 6;
+  animation: dash-flow 1.2s linear infinite;
+}
+
+@keyframes caret-blink {
+  50% { opacity: 0; }
+}
+.ai-caret::after {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: #ff7a2f;
+  animation: caret-blink 1s step-end infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

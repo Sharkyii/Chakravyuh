@@ -1,4 +1,4 @@
-import StoryPage from "@/components/portalViews";
+import Landing from "@/components/site/Landing";
 
-/** Public, scroll-driven product story. */
-export default StoryPage;
+/** Landing page with a live call to the model. */
+export default Landing;

@@ -32,6 +32,12 @@ resource "aws_iam_role" "api" {
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
 }
 
+# CloudWatch Logs: write this function's log group.
+resource "aws_iam_role_policy_attachment" "api_logs" {
+  role       = aws_iam_role.api.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
 data "aws_iam_policy_document" "api" {
   source_policy_documents = [data.aws_iam_policy_document.data_api.json]
 
@@ -64,7 +70,9 @@ resource "aws_lambda_function" "api" {
   image_uri     = local.backend_image_uri
   architectures = ["x86_64"]
   memory_size   = var.api_memory_mb
-  timeout       = 60
+  # A cold start (ML imports + model load) runs past Lambda's 10 s init
+  # limit and is redone inside the first request, which can take ~60 s.
+  timeout = 120
 
   ephemeral_storage {
     size = 1024
@@ -99,6 +107,11 @@ resource "aws_lambda_function_url" "api" {
   # would send duplicate headers.
 }
 
+locals {
+  # Function URLs end in "/"; API paths start with "/".
+  api_base_url = trimsuffix(aws_lambda_function_url.api.function_url, "/")
+}
+
 # Public access to a NONE-auth function URL needs both statements.
 resource "aws_lambda_permission" "api_url" {
   statement_id           = "FunctionURLAllowPublicAccess"
@@ -121,6 +134,12 @@ resource "aws_lambda_permission" "api_url_invoke" {
 resource "aws_iam_role" "worker" {
   name               = "${local.name}-worker"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+# CloudWatch Logs: write this function's log group.
+resource "aws_iam_role_policy_attachment" "worker_logs" {
+  role       = aws_iam_role.worker.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
 data "aws_iam_policy_document" "worker" {

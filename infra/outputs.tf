@@ -1,6 +1,6 @@
 output "web_url" {
-  description = "The frontend."
-  value       = "https://${aws_cloudfront_distribution.frontend.domain_name}"
+  description = "The website. The API Lambda serves the frontend's static export on the same Function URL."
+  value       = aws_lambda_function_url.api.function_url
 }
 
 output "api_url" {

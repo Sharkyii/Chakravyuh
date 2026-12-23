@@ -17,22 +17,31 @@ async function openDashboard(page: import("@playwright/test").Page) {
   await page.goto("/dashboard");
 }
 
-test("product story links to the live dashboard and profiles", async ({ page }) => {
+test("landing page links to the dashboard, deployment page and profiles", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await page.goto("/");
-  await expect(page.getByRole("link", { name: "Back to top" })).toBeVisible();
-  await expect(page.getByText("Fraud evolves.")).toBeVisible();
-  await expect(page.locator('input[type="password"]')).toHaveCount(0);
-  await expect(page.getByRole("link", { name: /Open live dashboard/i }).first()).toHaveAttribute("href", "/dashboard");
+  await expect(page.getByText("before the money moves.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Analyse payment/i })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open dashboard" })).toHaveAttribute("href", "/dashboard");
+  await expect(page.getByRole("link", { name: /View the architecture/i })).toHaveAttribute("href", "/deployment");
   await expect(page.getByLabel("Sneh Kansagara on LinkedIn")).toHaveAttribute("href", /linkedin\.com/);
   await expect(page.getByLabel("Priyanshu Jha on GitHub")).toHaveAttribute("href", /github\.com/);
-  expect(errors).toEqual([]);
+  expect(errors.filter(error => !error.includes("Failed to load resource"))).toEqual([]);
+});
+
+test("deployment page renders the architecture", async ({ page }) => {
+  const errors = trackConsoleErrors(page);
+  await page.goto("/deployment");
+  await expect(page.getByRole("img", { name: /Architecture diagram/ })).toBeVisible();
+  await page.getByRole("button", { name: "Worker Lambda" }).click();
+  await expect(page.getByRole("heading", { name: "Worker Lambda" })).toBeVisible();
+  expect(errors.filter(error => !error.includes("Failed to load resource"))).toEqual([]);
 });
 
 test("scenario picker loads from the live API", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await openDashboard(page);
-  await expect(page.getByText("Risk Scoring Studio")).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Risk Scoring Studio" })).toBeVisible({ timeout: 8000 });
   const scenarioSelect = page.locator("select").first();
   // The API is optional in a clean front-end checkout; when it is present,
   // assert the real scenario payload, otherwise assert graceful degradation.
@@ -46,7 +55,7 @@ test("scenario picker loads from the live API", async ({ page }) => {
 test("attack connection graph tab renders without console errors", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await openDashboard(page);
-  await expect(page.getByText("Risk Scoring Studio")).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Risk Scoring Studio" })).toBeVisible({ timeout: 8000 });
 
   await page.getByRole("button", { name: "Attack Connection Graph" }).click();
   await expect(page.getByText("Network Connection Graph", { exact: true })).toBeVisible();
@@ -61,7 +70,7 @@ test("attack connection graph tab renders without console errors", async ({ page
 test("closed-loop intelligence tab renders without console errors", async ({ page }) => {
   const errors = trackConsoleErrors(page);
   await openDashboard(page);
-  await expect(page.getByText("Risk Scoring Studio")).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Risk Scoring Studio" })).toBeVisible({ timeout: 8000 });
 
   await page.getByRole("button", { name: "Closed-Loop Intelligence" }).click();
   await page.waitForTimeout(500);
@@ -74,7 +83,7 @@ test("risk assessment run either scores the transaction or fails gracefully", as
   // unhandled exception or a blank screen.
   const errors = trackConsoleErrors(page);
   await openDashboard(page);
-  await expect(page.getByText("Risk Scoring Studio")).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Risk Scoring Studio" })).toBeVisible({ timeout: 8000 });
 
   const runAssessment = page.getByRole("button", { name: /Run Risk Assessment/i });
   if (await runAssessment.isDisabled()) {

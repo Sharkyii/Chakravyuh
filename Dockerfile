@@ -1,3 +1,15 @@
+# The Next.js frontend as a static export (it has no server routes). The API
+# serves it from web/static, so on AWS the site and the API share one HTTPS
+# Function URL and the frontend calls the API with same-origin paths.
+FROM node:24-slim AS web
+WORKDIR /web
+COPY web/next-app/package.json web/next-app/package-lock.json ./
+RUN npm ci
+COPY web/next-app/ ./
+ENV NEXT_OUTPUT=export \
+    NEXT_PUBLIC_API_BASE_URL=""
+RUN npm run build
+
 FROM python:3.11-slim AS base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -20,6 +32,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 COPY stage5 ./stage5
 COPY web ./web
+COPY --from=web /web/out ./web/static
 COPY data/generated/stage5/baseline/stage2 ./data/generated/stage5/baseline/stage2
 COPY data/generated/stage5/combined ./data/generated/stage5/combined
 

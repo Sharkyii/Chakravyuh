@@ -43,3 +43,4 @@ infra/*.tfstate.*
 infra/terraform.tfvars
 infra/tfplan
 
+web/static/

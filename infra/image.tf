@@ -34,6 +34,9 @@ locals {
       fileset(local.repo_root, "src/**/*.py"),
       fileset(local.repo_root, "stage5/**"),
       fileset(local.repo_root, "web/*.py"),
+      # The frontend is built into the same image (Dockerfile "web" stage).
+      fileset(local.repo_root, "web/next-app/{app,components,lib,public}/**"),
+      fileset(local.repo_root, "web/next-app/{package.json,package-lock.json,next.config.js,tailwind.config.js,postcss.config.js,postcss.config.mjs,tsconfig.json}"),
       fileset(local.repo_root, "data/generated/stage5/baseline/stage2/**"),
       fileset(local.repo_root, "data/generated/stage5/combined/**"),
       toset(["Dockerfile", ".dockerignore", "pyproject.toml", "uv.lock"]),

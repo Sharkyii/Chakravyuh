@@ -2,7 +2,7 @@
 
 **A fraud-detection system that attacks itself to get better.**
 
-**Live demo:** *coming soon* <!-- TODO: replace with the CloudFront URL once the deploy finishes -->
+**Live demo:** https://t2on2vanulzl2rvyow7ul5lzqq0uwrgb.lambda-url.ap-south-1.on.aws/ (the first load after a quiet spell takes ~30 s while the Lambda and database wake up)
 
 Chakravyuh generates realistic payment fraud and trains a model to catch it. It
 then studies what the model missed and generates new fraud aimed at exactly
@@ -193,9 +193,8 @@ A Next.js analyst portal backed by a FastAPI service:
 ### The infrastructure: serverless on AWS, all in Terraform
 
 ```
-Browser ─► CloudFront ─► S3                      (static Next.js)
-   │
-   └─────► Lambda Function URL ─► API Lambda     (FastAPI in a container)
+Browser ─► Lambda Function URL ─► API Lambda     (FastAPI + static Next.js,
+                                                   one container image)
                                     │   │   │
            Upstash Redis ◄──────────┘   │   └─► SQS FIFO ─► Worker Lambda (retrains)
            (rate limiting)              │          │ fails 3×      │
@@ -241,7 +240,7 @@ it to zero.
 | Backend | FastAPI, PostgreSQL (psycopg / RDS Data API), boto3 |
 | Frontend | Next.js 15, React 19, TypeScript, Tailwind, React Flow, Framer Motion |
 | LLM notes (optional) | Gemini / Claude, with a cost limiter and template fallback |
-| Infrastructure | AWS Lambda, Aurora Serverless v2, SQS, S3, CloudFront, CloudWatch, Upstash Redis, Terraform, Docker |
+| Infrastructure | AWS Lambda, Aurora Serverless v2, SQS, S3, CloudWatch, Upstash Redis, Terraform, Docker |
 | Quality | pytest, ruff, Playwright, k6, GitHub Actions |
 
 ---

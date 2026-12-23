@@ -163,7 +163,7 @@ def _upstash_check(ip: str, now: float) -> tuple[bool, int]:
 
     url, token = _upstash_config()
     body = json.dumps([
-        "EVAL", _UPSTASH_SLIDING_WINDOW, "1", f"ratelimit:analyze:{ip}",
+        "EVAL", _UPSTASH_SLIDING_WINDOW, "1", f"chakravyuh:ratelimit:analyze:{ip}",
         repr(now), repr(RATE_LIMIT_WINDOW_S), str(RATE_LIMIT_MAX_REQUESTS),
         f"{now}-{uuid.uuid4().hex}",
     ]).encode()
@@ -1141,3 +1141,13 @@ async def generate_playground_campaign(request: Request):
         raise HTTPException(status_code=500, detail=f"Failed to generate campaign: {str(e)}")
 
 
+
+
+# The frontend's static export, built into the image by the Dockerfile. Mounted
+# last so every API route above takes precedence; html=True serves index.html
+# for directories and the export's 404.html for unknown paths.
+_STATIC_DIR = project_root / "web" / "static"
+if _STATIC_DIR.is_dir():
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=_STATIC_DIR, html=True), name="web")
